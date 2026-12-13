@@ -141,32 +141,23 @@ describe("crypto", () => {
       expect(decrypted).toBe("secret data");
     });
 
+    it("cannot be exported", async () => {
+      const key = await deriveKeyFromPassword("password123", generateSalt());
+      expect(key.extractable).toBe(false);
+      await expect(exportKey(key)).rejects.toThrow();
+    });
+
     it("same password + same salt produces same key", async () => {
       const salt = generateSalt();
       const key1 = await deriveKeyFromPassword("password123", salt);
       const key2 = await deriveKeyFromPassword("password123", salt);
-      const exported1 = await exportKey(key1);
-      const exported2 = await exportKey(key2);
-      expect(exported1).toBe(exported2);
+      expect(await decrypt(await encrypt("secret", key1), key2)).toBe("secret");
     });
 
     it("same password + different salt produces different key", async () => {
-      const salt1 = generateSalt();
-      const salt2 = generateSalt();
-      const key1 = await deriveKeyFromPassword("password123", salt1);
-      const key2 = await deriveKeyFromPassword("password123", salt2);
-      const exported1 = await exportKey(key1);
-      const exported2 = await exportKey(key2);
-      expect(exported1).not.toBe(exported2);
-    });
-
-    it("different password + same salt produces different key", async () => {
-      const salt = generateSalt();
-      const key1 = await deriveKeyFromPassword("password-A", salt);
-      const key2 = await deriveKeyFromPassword("password-B", salt);
-      const exported1 = await exportKey(key1);
-      const exported2 = await exportKey(key2);
-      expect(exported1).not.toBe(exported2);
+      const key1 = await deriveKeyFromPassword("password123", generateSalt());
+      const key2 = await deriveKeyFromPassword("password123", generateSalt());
+      await expect(decrypt(await encrypt("secret", key1), key2)).rejects.toThrow();
     });
 
     it("data encrypted with derived key cannot be decrypted with wrong password", async () => {

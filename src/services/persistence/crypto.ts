@@ -3,7 +3,9 @@
  * Uses AES-256-GCM for encryption and PBKDF2 for password-based key derivation.
  *
  * Key storage is handled via IndexedDB ("duck-ui-keys"), keeping encryption keys
- * separate from the encrypted data in the OPFS system database.
+ * separate from the encrypted data in the OPFS system database. A profile with
+ * a password stores only its salt there: the key is derived again at each
+ * unlock and never written down.
  */
 
 const KEY_DB_NAME = "duck-ui-keys";
@@ -51,20 +53,30 @@ function openKeyDatabase(): Promise<IDBDatabase> {
   });
 }
 
-export async function storeKeyForProfile(
-  profileId: string,
-  key: CryptoKey,
-  salt?: Uint8Array
-): Promise<void> {
-  const exported = await exportKey(key);
+interface KeyRecord {
+  profileId: string;
+  key?: string;
+  salt?: number[];
+}
+
+/** Stores the generated key of a profile without a password. */
+export async function storeKeyForProfile(profileId: string, key: CryptoKey): Promise<void> {
+  await putKeyRecord({ profileId, key: await exportKey(key) });
+}
+
+/**
+ * Stores the salt of a password-protected profile. Replaces the whole record,
+ * so a key written there by an older version is removed.
+ */
+export async function storeSaltForProfile(profileId: string, salt: Uint8Array): Promise<void> {
+  await putKeyRecord({ profileId, salt: Array.from(salt) });
+}
+
+async function putKeyRecord(record: KeyRecord): Promise<void> {
   const db = await openKeyDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(KEY_STORE_NAME, "readwrite");
     const store = tx.objectStore(KEY_STORE_NAME);
-    const record: Record<string, unknown> = { profileId, key: exported };
-    if (salt) {
-      record.salt = Array.from(salt);
-    }
     store.put(record);
     tx.oncomplete = () => {
       db.close();
@@ -83,7 +95,7 @@ export async function storeKeyForProfile(
 
 export async function loadKeyForProfile(
   profileId: string
-): Promise<{ key: CryptoKey; salt?: Uint8Array } | null> {
+): Promise<{ key?: CryptoKey; salt?: Uint8Array } | null> {
   const db = await openKeyDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(KEY_STORE_NAME, "readonly");
@@ -91,16 +103,18 @@ export async function loadKeyForProfile(
     const request = store.get(profileId);
     tx.oncomplete = () => {
       db.close();
-      const record = request.result;
+      const record = request.result as KeyRecord | undefined;
       if (!record) {
         resolve(null);
         return;
       }
+      const salt = record.salt ? new Uint8Array(record.salt) : undefined;
+      if (!record.key) {
+        resolve({ salt });
+        return;
+      }
       importKey(record.key)
-        .then((key) => {
-          const salt = record.salt ? new Uint8Array(record.salt) : undefined;
-          resolve({ key, salt });
-        })
+        .then((key) => resolve({ key, salt }))
         .catch(reject);
     };
     tx.onerror = () => {
@@ -148,6 +162,7 @@ export function generateSalt(): Uint8Array {
   return crypto.getRandomValues(new Uint8Array(SALT_LENGTH));
 }
 
+/** The derived key cannot be exported, so it cannot end up in storage. */
 export async function deriveKeyFromPassword(
   password: string,
   salt: Uint8Array
@@ -169,7 +184,7 @@ export async function deriveKeyFromPassword(
     },
     keyMaterial,
     { name: ALGORITHM, length: KEY_LENGTH },
-    true,
+    false,
     ["encrypt", "decrypt"]
   );
 }

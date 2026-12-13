@@ -26,6 +26,7 @@ import {
   encrypt,
   decrypt,
   storeKeyForProfile,
+  storeSaltForProfile,
   loadKeyForProfile,
   deleteKeyForProfile,
 } from "@/services/persistence/crypto";
@@ -68,7 +69,11 @@ export const createProfileSlice: StateCreator<DuckStoreState, [], [], ProfileSli
     }
 
     const profile = await createProfileRepo(name, avatarEmoji || "logo", !!password, verifyToken);
-    await storeKeyForProfile(profile.id, cryptoKey, salt);
+    if (salt) {
+      await storeSaltForProfile(profile.id, salt);
+    } else {
+      await storeKeyForProfile(profile.id, cryptoKey);
+    }
 
     const profiles = await listProfilesRepo();
     set({
@@ -86,19 +91,23 @@ export const createProfileSlice: StateCreator<DuckStoreState, [], [], ProfileSli
     let cryptoKey: CryptoKey;
     const stored = await loadKeyForProfile(profileId);
 
-    if (profile.has_password && password) {
+    if (profile.has_password) {
+      // Fails closed: the password is the only way in, a stored key never is.
+      if (!password) throw new Error("This profile needs its password");
       if (!stored?.salt) throw new Error("No salt found for password-protected profile");
+      if (!profile.password_verify_token) {
+        throw new Error("The password of this profile cannot be verified");
+      }
       cryptoKey = await deriveKeyFromPassword(password, stored.salt);
-      // Verify password by decrypting the stored verify token
-      if (profile.password_verify_token) {
-        try {
-          const decrypted = await decrypt(profile.password_verify_token, cryptoKey);
-          if (decrypted !== VERIFY_TOKEN_PLAINTEXT) {
-            throw new Error("Incorrect password");
-          }
-        } catch {
-          throw new Error("Incorrect password");
-        }
+      const verified = await decrypt(profile.password_verify_token, cryptoKey).catch(() => null);
+      if (verified !== VERIFY_TOKEN_PLAINTEXT) throw new Error("Incorrect password");
+
+      // Up to 2.6.0 the derived key was stored in plain text beside the salt.
+      // A failure here must not lock the person out; the next unlock retries.
+      if (stored.key) {
+        await storeSaltForProfile(profileId, stored.salt).catch((error) =>
+          console.warn("[profile] Failed to remove the stored key:", error)
+        );
       }
     } else if (stored?.key) {
       cryptoKey = stored.key;

@@ -47,7 +47,7 @@ export async function createAndLoadProfile(
   avatarEmoji?: string
 ): Promise<string> {
   const id = await useDuckStore.getState().createProfile(name, password, avatarEmoji);
-  await migrateFromLocalStorage(id);
+  await migrateFromLocalStorage(id, password);
   await useDuckStore.getState().loadProfile(id, password);
   startAutoSave();
   return id;
@@ -57,7 +57,7 @@ export async function createAndLoadProfile(
  * Migrate existing localStorage state to the system database.
  * One-time operation on first boot after the profile system is introduced.
  */
-export async function migrateFromLocalStorage(profileId: string): Promise<void> {
+export async function migrateFromLocalStorage(profileId: string, password?: string): Promise<void> {
   if (localStorage.getItem("duck-ui-migrated") === "true") return;
 
   const raw = localStorage.getItem("duck-ui-storage");
@@ -79,11 +79,16 @@ export async function migrateFromLocalStorage(profileId: string): Promise<void> 
     const { setSetting } = await import("@/services/persistence/repositories/settingsRepository");
     const { saveConnection } =
       await import("@/services/persistence/repositories/connectionRepository");
-    const { loadKeyForProfile } = await import("@/services/persistence/crypto");
+    const { deriveKeyFromPassword, loadKeyForProfile } =
+      await import("@/services/persistence/crypto");
 
-    // Load the encryption key for this profile
+    // A profile with a password has only its salt stored, so its key is derived.
+    // Without a key the credentials below would be dropped.
     const keyData = await loadKeyForProfile(profileId);
-    const cryptoKey = keyData?.key ?? null;
+    const cryptoKey =
+      password && keyData?.salt
+        ? await deriveKeyFromPassword(password, keyData.salt)
+        : (keyData?.key ?? null);
 
     // Migrate connections
     const connections = state.connectionList?.connections ?? [];
