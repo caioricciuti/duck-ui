@@ -18,8 +18,9 @@
    * sources and open or run the query. Kiosk deployments with imports hidden
    * ignore these links entirely.
    *
-   * Shared analyses (`#s=`) and legacy `?query=` links carry only a query, and
-   * open in a new tab as soon as the engine is ready.
+   * Shared analyses (`#s=`) and legacy `?query=` links carry only a query.
+   * They open in a new tab as soon as the engine is ready, and never run by
+   * themselves.
    */
   const initialized = $derived(duck((s) => s.isInitialized))
 

@@ -37,6 +37,8 @@ Viewers change a filter and the embed re-runs the query live in their browser, t
 
 A share link carries the **query, not the data**. That's what keeps it backend-free and private.
 
+An embed runs its query as soon as it loads. A share link opened in the full app does not: the query waits in the editor until the reader presses **Run**.
+
 - ✅ Queries that read from a URL reproduce for everyone:
   ```sql
   SELECT month, avg(temp_max)

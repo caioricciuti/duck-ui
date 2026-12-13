@@ -45,7 +45,10 @@ export interface SharePayload {
   chartConfig?: ChartConfig;
   /** Interactive filter controls for embeds (v2+). */
   params?: SharedParam[];
-  /** Whether the query should auto-run when the link is opened. */
+  /**
+   * Written for older deployments only. The app never runs a link's query by
+   * itself (see `loadQueryFromURL`), and the embed viewer always does.
+   */
   autoRun?: boolean;
 }
 
