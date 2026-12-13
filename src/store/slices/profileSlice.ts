@@ -21,14 +21,16 @@ import { getSettingsByCategory } from "@/services/persistence/repositories/setti
 import { loadRangeReadsPreference } from "@/services/duckdb/rangeReads";
 import {
   generateEncryptionKey,
-  deriveKeyFromPassword,
-  generateSalt,
+  deriveLegacyKey,
+  sealKey,
+  unsealKey,
   encrypt,
   decrypt,
   storeKeyForProfile,
-  storeSaltForProfile,
+  storeSealedKeyForProfile,
   loadKeyForProfile,
   deleteKeyForProfile,
+  type StoredKey,
 } from "@/services/persistence/crypto";
 import type {
   EditorTab,
@@ -40,6 +42,61 @@ import type {
 } from "../types";
 
 const VERIFY_TOKEN_PLAINTEXT = "duck-ui-profile-verify";
+
+/** Finds a profile and its encryption key. Changes nothing in the store. */
+async function unlockProfile(profileId: string, password?: string) {
+  const profile = await getProfileRepo(profileId);
+  if (!profile) throw new Error("Profile not found");
+  const stored = await loadKeyForProfile(profileId);
+
+  if (profile.has_password) {
+    // Fails closed: the password is the only way in, a stored key never is.
+    if (!password) throw new Error("This profile needs its password");
+    const cryptoKey = await openWithPassword(
+      profileId,
+      password,
+      stored,
+      profile.password_verify_token
+    );
+    return { profile, cryptoKey };
+  }
+
+  if (stored?.key) return { profile, cryptoKey: stored.key };
+  const cryptoKey = await generateEncryptionKey();
+  await storeKeyForProfile(profileId, cryptoKey);
+  return { profile, cryptoKey };
+}
+
+async function openWithPassword(
+  profileId: string,
+  password: string,
+  stored: StoredKey | null,
+  verifyToken: string | null
+): Promise<CryptoKey> {
+  if (stored?.sealed) {
+    // AES-GCM authenticates, so a wrong password fails to decrypt.
+    return unsealKey(stored.sealed, password).catch(() => {
+      throw new Error("Incorrect password");
+    });
+  }
+
+  if (!stored?.salt) throw new Error("No salt found for password-protected profile");
+  if (!verifyToken) throw new Error("The password of this profile cannot be verified");
+  const legacyKey = await deriveLegacyKey(password, stored.salt);
+  const verified = await decrypt(verifyToken, legacyKey).catch(() => null);
+  if (verified !== VERIFY_TOKEN_PLAINTEXT) throw new Error("Incorrect password");
+
+  // Replaces the weaker record of 2.6.0 and older, which also held the raw
+  // key. A failure must not lock the person out; the next unlock retries.
+  try {
+    const sealed = await sealKey(legacyKey, password);
+    await storeSealedKeyForProfile(profileId, sealed);
+    return await unsealKey(sealed, password);
+  } catch (error) {
+    console.warn("[profile] Failed to upgrade the stored key:", error);
+    return legacyKey;
+  }
+}
 
 export const createProfileSlice: StateCreator<DuckStoreState, [], [], ProfileSlice> = (
   set,
@@ -56,21 +113,12 @@ export const createProfileSlice: StateCreator<DuckStoreState, [], [], ProfileSli
   bumpSavedQueriesVersion: () => set({ savedQueriesVersion: get().savedQueriesVersion + 1 }),
 
   createProfile: async (name, password, avatarEmoji) => {
-    let cryptoKey: CryptoKey;
-    let salt: Uint8Array | undefined;
-    let verifyToken: string | null = null;
-
-    if (password) {
-      salt = generateSalt();
-      cryptoKey = await deriveKeyFromPassword(password, salt);
-      verifyToken = await encrypt(VERIFY_TOKEN_PLAINTEXT, cryptoKey);
-    } else {
-      cryptoKey = await generateEncryptionKey();
-    }
+    const cryptoKey = await generateEncryptionKey();
+    const verifyToken = password ? await encrypt(VERIFY_TOKEN_PLAINTEXT, cryptoKey) : null;
 
     const profile = await createProfileRepo(name, avatarEmoji || "logo", !!password, verifyToken);
-    if (salt) {
-      await storeSaltForProfile(profile.id, salt);
+    if (password) {
+      await storeSealedKeyForProfile(profile.id, await sealKey(cryptoKey, password));
     } else {
       await storeKeyForProfile(profile.id, cryptoKey);
     }
@@ -84,38 +132,7 @@ export const createProfileSlice: StateCreator<DuckStoreState, [], [], ProfileSli
   },
 
   loadProfile: async (profileId, password) => {
-    const profile = await getProfileRepo(profileId);
-    if (!profile) throw new Error("Profile not found");
-
-    // Load or derive encryption key
-    let cryptoKey: CryptoKey;
-    const stored = await loadKeyForProfile(profileId);
-
-    if (profile.has_password) {
-      // Fails closed: the password is the only way in, a stored key never is.
-      if (!password) throw new Error("This profile needs its password");
-      if (!stored?.salt) throw new Error("No salt found for password-protected profile");
-      if (!profile.password_verify_token) {
-        throw new Error("The password of this profile cannot be verified");
-      }
-      cryptoKey = await deriveKeyFromPassword(password, stored.salt);
-      const verified = await decrypt(profile.password_verify_token, cryptoKey).catch(() => null);
-      if (verified !== VERIFY_TOKEN_PLAINTEXT) throw new Error("Incorrect password");
-
-      // Up to 2.6.0 the derived key was stored in plain text beside the salt.
-      // A failure here must not lock the person out; the next unlock retries.
-      if (stored.key) {
-        await storeSaltForProfile(profileId, stored.salt).catch((error) =>
-          console.warn("[profile] Failed to remove the stored key:", error)
-        );
-      }
-    } else if (stored?.key) {
-      cryptoKey = stored.key;
-    } else {
-      // No key stored, generate a new one
-      cryptoKey = await generateEncryptionKey();
-      await storeKeyForProfile(profileId, cryptoKey);
-    }
+    const { profile, cryptoKey } = await unlockProfile(profileId, password);
 
     // Load workspace state
     const workspace = await loadWorkspace(profileId);
@@ -288,6 +305,9 @@ export const createProfileSlice: StateCreator<DuckStoreState, [], [], ProfileSli
   },
 
   switchProfile: async (profileId, password) => {
+    // Checked before anything is cleared: a wrong password used to leave the
+    // app without a profile, and nothing was saved from then on.
+    await unlockProfile(profileId, password);
     set({
       isProfileLoaded: false,
       currentProfileId: null,

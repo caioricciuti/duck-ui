@@ -90,6 +90,27 @@ async function countRows(page: Page, port: number) {
   await expect(panel.getByText("n:5000", { exact: true })).toBeVisible({ timeout: 60_000 });
 }
 
+/** The stored value of the setting, or null while it was never saved. */
+function storedRangeReads(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () =>
+      new Promise<string | null>((resolve, reject) => {
+        const open = indexedDB.open("duck-ui-persistence");
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const db = open.result;
+          const all = db.transaction("settings").objectStore("settings").getAll();
+          all.onerror = () => reject(all.error);
+          all.onsuccess = () => {
+            db.close();
+            const rows = all.result as { key: string; value: string }[];
+            resolve(rows.find((row) => row.key === "range_reads")?.value ?? null);
+          };
+        };
+      })
+  );
+}
+
 test.beforeEach(() => {
   ranged.length = 0;
   whole.length = 0;
@@ -119,6 +140,9 @@ test("turned off in settings, remote files are downloaded whole", async ({ page 
   const toggle = page.getByLabel("Enabled");
   await expect(toggle).toBeChecked({ timeout: 60_000 });
   await toggle.uncheck();
+  // The box changes before the setting is stored, and leaving the page in
+  // between loses it.
+  await expect.poll(() => storedRangeReads(page)).toBe("false");
 
   await page.goto("/");
   await countRows(page, 18181);

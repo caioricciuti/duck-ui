@@ -16,7 +16,9 @@ export {
   importKey,
   generateSalt,
   storeKeyForProfile,
-  storeSaltForProfile,
+  storeSealedKeyForProfile,
+  sealKey,
+  unsealKey,
   loadKeyForProfile,
   deleteKeyForProfile,
 } from "./crypto";

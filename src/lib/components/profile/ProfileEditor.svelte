@@ -27,7 +27,7 @@
     '\u{1F438}', '\u{1F43B}', '\u{1F98A}', '\u{1F431}', '\u{1F436}', '\u{1F43C}', '\u{1F981}',
     '\u{1F428}', '\u{1F42F}', '\u{1F430}', '\u{1F419}', '\u{1F98B}', '\u{1F31F}',
   ]
-  const MIN_PASSWORD_LENGTH = 4
+  const MIN_PASSWORD_LENGTH = 8
 
   // Initial values seed the form once; later prop changes must not overwrite typing.
   let name = $state(untrack(() => initialValues?.name ?? ''))

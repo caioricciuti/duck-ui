@@ -3,9 +3,9 @@
  * Uses AES-256-GCM for encryption and PBKDF2 for password-based key derivation.
  *
  * Key storage is handled via IndexedDB ("duck-ui-keys"), keeping encryption keys
- * separate from the encrypted data in the OPFS system database. A profile with
- * a password stores only its salt there: the key is derived again at each
- * unlock and never written down.
+ * separate from the encrypted data in the system database. A profile with a
+ * password stores its key sealed: encrypted with a second key that is derived
+ * from the password at each unlock and never written down.
  */
 
 const KEY_DB_NAME = "duck-ui-keys";
@@ -16,7 +16,10 @@ const ALGORITHM = "AES-GCM";
 const KEY_LENGTH = 256;
 const IV_LENGTH = 12; // 96 bits recommended for AES-GCM
 const SALT_LENGTH = 16;
-const PBKDF2_ITERATIONS = 100_000;
+/** OWASP's figure for PBKDF2-HMAC-SHA256. Stored per record, so it can grow. */
+const PBKDF2_ITERATIONS = 600_000;
+/** Profiles up to 2.6.0: the derived key encrypted the data directly. */
+const LEGACY_PBKDF2_ITERATIONS = 100_000;
 
 // ─── Base64 helpers (avoids stack overflow with large arrays) ────────────────
 
@@ -53,10 +56,29 @@ function openKeyDatabase(): Promise<IDBDatabase> {
   });
 }
 
+/** A profile's key, encrypted with a key derived from its password. */
+export interface SealedKey {
+  salt: number[];
+  iterations: number;
+  data: string;
+}
+
+/**
+ * What is stored for a profile: `key` without a password, `sealed` with one.
+ * Profiles with a password from 2.6.0 or older have a `salt` instead, and the
+ * raw `key` beside it.
+ */
+export interface StoredKey {
+  key?: CryptoKey;
+  salt?: Uint8Array;
+  sealed?: SealedKey;
+}
+
 interface KeyRecord {
   profileId: string;
   key?: string;
   salt?: number[];
+  sealed?: SealedKey;
 }
 
 /** Stores the generated key of a profile without a password. */
@@ -65,11 +87,14 @@ export async function storeKeyForProfile(profileId: string, key: CryptoKey): Pro
 }
 
 /**
- * Stores the salt of a password-protected profile. Replaces the whole record,
- * so a key written there by an older version is removed.
+ * Stores the sealed key of a password-protected profile. Replaces the whole
+ * record, so the raw key and the salt of an older version are removed.
  */
-export async function storeSaltForProfile(profileId: string, salt: Uint8Array): Promise<void> {
-  await putKeyRecord({ profileId, salt: Array.from(salt) });
+export async function storeSealedKeyForProfile(
+  profileId: string,
+  sealed: SealedKey
+): Promise<void> {
+  await putKeyRecord({ profileId, sealed });
 }
 
 async function putKeyRecord(record: KeyRecord): Promise<void> {
@@ -93,9 +118,7 @@ async function putKeyRecord(record: KeyRecord): Promise<void> {
   });
 }
 
-export async function loadKeyForProfile(
-  profileId: string
-): Promise<{ key?: CryptoKey; salt?: Uint8Array } | null> {
+export async function loadKeyForProfile(profileId: string): Promise<StoredKey | null> {
   const db = await openKeyDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(KEY_STORE_NAME, "readonly");
@@ -110,7 +133,7 @@ export async function loadKeyForProfile(
       }
       const salt = record.salt ? new Uint8Array(record.salt) : undefined;
       if (!record.key) {
-        resolve({ salt });
+        resolve({ salt, sealed: record.sealed });
         return;
       }
       importKey(record.key)
@@ -162,10 +185,12 @@ export function generateSalt(): Uint8Array {
   return crypto.getRandomValues(new Uint8Array(SALT_LENGTH));
 }
 
-/** The derived key cannot be exported, so it cannot end up in storage. */
+/** Not exportable unless asked, so the key cannot end up in storage by accident. */
 export async function deriveKeyFromPassword(
   password: string,
-  salt: Uint8Array
+  salt: Uint8Array,
+  iterations = PBKDF2_ITERATIONS,
+  extractable = false
 ): Promise<CryptoKey> {
   const encoder = new TextEncoder();
   const keyMaterial = await crypto.subtle.importKey(
@@ -179,14 +204,41 @@ export async function deriveKeyFromPassword(
     {
       name: "PBKDF2",
       salt: salt as BufferSource,
-      iterations: PBKDF2_ITERATIONS,
+      iterations,
       hash: "SHA-256",
     },
     keyMaterial,
     { name: ALGORITHM, length: KEY_LENGTH },
-    false,
+    extractable,
     ["encrypt", "decrypt"]
   );
+}
+
+/** Encrypts an exportable profile key with a password, under a fresh salt. */
+export async function sealKey(key: CryptoKey, password: string): Promise<SealedKey> {
+  const salt = generateSalt();
+  const passwordKey = await deriveKeyFromPassword(password, salt);
+  return {
+    salt: Array.from(salt),
+    iterations: PBKDF2_ITERATIONS,
+    data: await encrypt(await exportKey(key), passwordKey),
+  };
+}
+
+/** Opens a profile key with its password. Rejects when the password is wrong. */
+export async function unsealKey(sealed: SealedKey, password: string): Promise<CryptoKey> {
+  const salt = new Uint8Array(sealed.salt);
+  const passwordKey = await deriveKeyFromPassword(password, salt, sealed.iterations);
+  return importKey(await decrypt(sealed.data, passwordKey), false);
+}
+
+/**
+ * The key of a profile from 2.6.0 or older. Exportable so it can be sealed:
+ * the data stays encrypted with the same key, and once the old salt is gone
+ * that key can only be reached through the sealed copy.
+ */
+export function deriveLegacyKey(password: string, salt: Uint8Array): Promise<CryptoKey> {
+  return deriveKeyFromPassword(password, salt, LEGACY_PBKDF2_ITERATIONS, true);
 }
 
 // ─── Encrypt / Decrypt ──────────────────────────────────────────────────────
@@ -221,13 +273,13 @@ export async function exportKey(key: CryptoKey): Promise<string> {
   return uint8ArrayToBase64(new Uint8Array(raw));
 }
 
-export async function importKey(exported: string): Promise<CryptoKey> {
+export async function importKey(exported: string, extractable = true): Promise<CryptoKey> {
   const raw = base64ToUint8Array(exported);
   return crypto.subtle.importKey(
     "raw",
     raw.buffer as ArrayBuffer,
     { name: ALGORITHM, length: KEY_LENGTH },
-    true,
+    extractable,
     ["encrypt", "decrypt"]
   );
 }
