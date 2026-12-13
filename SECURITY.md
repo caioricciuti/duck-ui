@@ -12,4 +12,4 @@ Please don't open public issues for security problems. You'll normally get a fir
 
 ## Scope notes
 
-Duck-UI executes user-supplied SQL in the user's own browser by design — SQL running in your own session is not a vulnerability. Things that ARE in scope: XSS through query results or shared links, deep links (`?load=`/`?sql=`) executing without the confirmation dialog, CSP bypasses, credential storage (AES-256-GCM in IndexedDB) weaknesses, and anything that lets one origin read another session's data.
+Duck-UI executes user-supplied SQL in the user's own browser by design — SQL running in your own session is not a vulnerability. Things that ARE in scope: XSS through query results or shared links, any link (`?load=`/`?sql=`, `#s=`, `?query=`, `#dash=`) running SQL in the full app before the user confirms or presses Run, CSP bypasses, credential storage (AES-256-GCM in IndexedDB) weaknesses, and anything that lets one origin read another session's data.

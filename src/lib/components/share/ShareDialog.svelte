@@ -166,7 +166,7 @@
     <div class="flex flex-wrap gap-2 text-xs">
       {@render chip(Check, 'SQL query')}
       {#if hasChart}{@render chip(ChartColumn, 'Chart config')}{/if}
-      {@render chip(Play, 'Auto-runs on open')}
+      {#if section === 'embed'}{@render chip(Play, 'Auto-runs on open')}{/if}
       {#if params.length > 0}
         {@render chip(SlidersHorizontal, `${params.length} filter${params.length > 1 ? 's' : ''}`)}
       {/if}
@@ -183,7 +183,7 @@
           copied={copied === 'link'}
           oncopy={() => links && copy(links.appUrl, 'link')}
         />
-        <p class="text-xs text-fg-3">Share in chat or social. It opens the full Duck-UI editor.</p>
+        <p class="text-xs text-fg-3">Share in chat or social. It opens the full Duck-UI editor with the query ready to run.</p>
       </div>
     {:else if section === 'embed'}
       <div class="flex flex-col gap-3" role="tabpanel" aria-label="Embed">

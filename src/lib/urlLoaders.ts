@@ -40,17 +40,24 @@ export function readDeepLinkRequest(): DeepLinkRequest | null {
 // mount would duplicate the shared tab.
 let hasProcessedQueryFromURL = false;
 
+const REVIEW_HINT = "Nothing has run yet. Read the SQL, then press Run.";
+
 /**
  * Loads an analysis from the URL. Call once the engine is initialized.
  *
  * Two formats are supported:
  *  - `#s=<payload>`: full-tab share (SQL or notebook + chart config), the
  *    rich format produced by the Share button. See `src/lib/share`.
- *  - `?query=<base64>&execute=true`: legacy query-only links.
+ *  - `?query=<base64>`: legacy query-only links.
+ *
+ * Neither ever runs anything. A link can come from a stranger, and its SQL
+ * would run on whatever connection is active, an external server included.
+ * The person reads it in the editor and presses Run. `autoRun` in the payload
+ * and `&execute=true` in old links are ignored on purpose.
  */
 export function loadQueryFromURL(): void {
   if (hasProcessedQueryFromURL) return;
-  const { isInitialized, createTab, executeQuery, updateTabChartConfig } = useDuckStore.getState();
+  const { isInitialized, createTab, updateTabChartConfig } = useDuckStore.getState();
   if (!isInitialized) return;
 
   const searchParams = new URLSearchParams(window.location.search);
@@ -79,23 +86,11 @@ export function loadQueryFromURL(): void {
         return;
       }
 
-      const sql = payload.sql ?? "";
-      const tabId = createTab("sql", sql, payload.title);
+      const tabId = createTab("sql", payload.sql ?? "", payload.title);
       if (payload.chartConfig && tabId) {
         updateTabChartConfig(tabId, payload.chartConfig);
       }
-      toast.success("Shared analysis loaded");
-
-      if (payload.autoRun && sql.trim() && tabId) {
-        // Small delay to ensure the tab is mounted before executing.
-        setTimeout(() => {
-          executeQuery(sql, tabId).catch(() => {
-            toast.error(
-              "Couldn't run the shared query automatically. It may need data that isn't loaded yet."
-            );
-          });
-        }, 100);
-      }
+      toast.success("Shared analysis loaded", { description: REVIEW_HINT });
     })();
     return;
   }
@@ -108,40 +103,11 @@ export function loadQueryFromURL(): void {
       return;
     }
 
-    const tabId = createTab("sql", decodedQuery);
-    toast.success("Query loaded from URL");
-
-    if (searchParams.get("execute") === "true" && tabId) {
-      setTimeout(() => {
-        void executeQuery(decodedQuery, tabId);
-      }, 100);
-    }
-
+    createTab("sql", decodedQuery);
+    toast.success("Query loaded from URL", { description: REVIEW_HINT });
     clearSearchParams();
   } catch (error) {
     console.error("Failed to decode query from URL:", error);
     toast.error("Failed to decode query from URL. Invalid base64 encoding.");
-  }
-}
-
-/**
- * Generate a shareable URL with the query encoded in base64 (legacy format).
- * Prefer `buildTabShareUrl` from `src/lib/share` for full-tab shares.
- */
-export function generateQueryURL(query: string, autoExecute = false): string {
-  const params = new URLSearchParams();
-  params.set("query", btoa(query));
-  if (autoExecute) params.set("execute", "true");
-  return `${window.location.origin}${window.location.pathname}?${params.toString()}`;
-}
-
-/** Copy the shareable query URL to clipboard (legacy format). */
-export async function copyQueryURL(query: string, autoExecute = false): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(generateQueryURL(query, autoExecute));
-    return true;
-  } catch (error) {
-    console.error("Failed to copy URL to clipboard:", error);
-    return false;
   }
 }

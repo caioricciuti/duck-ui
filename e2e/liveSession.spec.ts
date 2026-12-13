@@ -45,10 +45,14 @@ async function bootPeer(context: BrowserContext, name: string, url = "/"): Promi
   return page;
 }
 
-/** Runs SQL through the URL, which is the app's own auto-run path. */
+/** Opens SQL through a query link and presses Run. */
 async function runSql(page: Page, sql: string) {
   const encoded = Buffer.from(sql, "utf8").toString("base64");
-  await page.goto(`/?query=${encoded}&execute=true`);
+  await page.goto(`/?query=${encoded}`);
+  await page
+    .getByRole("tabpanel")
+    .getByRole("button", { name: "Run", exact: true })
+    .click({ timeout: 60_000 });
 }
 
 /**

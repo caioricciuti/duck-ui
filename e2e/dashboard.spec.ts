@@ -54,8 +54,12 @@ function sourceEditor(page: Page) {
 
 /** Boots the app with a query already run, so there is a result to add. */
 async function bootWithResult(page: Page, sql: string) {
-  await page.goto(`/?query=${b64(sql)}&execute=true`);
+  await page.goto(`/?query=${b64(sql)}`);
   await ensureProfile(page);
+  await page
+    .getByRole("tabpanel")
+    .getByRole("button", { name: "Run", exact: true })
+    .click({ timeout: 60_000 });
   // The grid footer of the active tab reports the row count ("2 rows", "1 row").
   await expect(page.getByRole("tabpanel").getByText(/^\d+ rows?$/).first()).toBeVisible({
     timeout: 60_000,

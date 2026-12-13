@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 
 /**
  * The five launch-critical flows, run against the production build:
@@ -35,6 +36,17 @@ async function bootApp(page: Page, url = "/") {
   await expect(page.getByRole("tablist", { name: "Open tabs" })).toBeVisible({
     timeout: 60_000,
   });
+}
+
+/**
+ * Opens a query link and runs it. Links never run by themselves, so this
+ * presses Run like a person would.
+ */
+async function openAndRunQuery(page: Page, sql: string) {
+  await page.goto(`/?query=${b64(sql)}`);
+  await ensureProfile(page);
+  const run = page.getByRole("tabpanel").getByRole("button", { name: "Run", exact: true });
+  await run.click({ timeout: 60_000 });
 }
 
 /** Import files through the real UI flow and wait for the sheet to finish. */
@@ -72,8 +84,7 @@ async function expandTreeNode(page: Page, name: string) {
 
 test("boots and renders DECIMAL and DATE correctly (#13, #15)", async ({ page }) => {
   const sql = "SELECT 1.23 AS v, DATE '2025-01-01' AS d, 2.1 AS w";
-  await page.goto(`/?query=${b64(sql)}&execute=true`);
-  await ensureProfile(page);
+  await openAndRunQuery(page, sql);
 
   // The exact values from the issue reports, rendered in the real grid.
   await expect(page.getByText("1.23", { exact: true }).first()).toBeVisible({
@@ -131,8 +142,7 @@ test("attaches a .duckdb file written by DuckDB 2.0 (#81)", async ({ page }) => 
 
 test("exports query results to CSV", async ({ page }) => {
   const sql = "SELECT range AS id, 'name_' || range AS name FROM range(25)";
-  await page.goto(`/?query=${b64(sql)}&execute=true`);
-  await ensureProfile(page);
+  await openAndRunQuery(page, sql);
   await expect(page.getByText("name_0", { exact: true }).first()).toBeVisible({
     timeout: 60_000,
   });
@@ -146,8 +156,7 @@ test("exports query results to CSV", async ({ page }) => {
 
 test("cell context menu items actually work", async ({ page }) => {
   const sql = "SELECT range AS id, 'name_' || range AS name FROM range(25)";
-  await page.goto(`/?query=${b64(sql)}&execute=true`);
-  await ensureProfile(page);
+  await openAndRunQuery(page, sql);
   const cell = page.getByText("name_3", { exact: true }).first();
   await expect(cell).toBeVisible({ timeout: 60_000 });
 
@@ -216,6 +225,31 @@ test("Open-in-Duck-UI deep link confirms, loads remote parquet, and runs", async
   await expect(page.getByText("row_1", { exact: true }).first()).toBeVisible();
 });
 
+/** A `#s=` link the way the Share dialog builds it, asking to run on open. */
+const shareLink = (sql: string) => {
+  const payload = { v: 2, type: "sql", title: "Shared", sql, autoRun: true };
+  return `/#s=${gzipSync(JSON.stringify(payload)).toString("base64url")}`;
+};
+
+for (const [kind, link] of [
+  ["?query=&execute=true", (sql: string) => `/?query=${b64(sql)}&execute=true`],
+  ["#s= with autoRun", shareLink],
+] as const) {
+  test(`a ${kind} link waits for Run`, async ({ page }) => {
+    await page.goto(link("SELECT 'from_' || 'link' AS origin"));
+    await ensureProfile(page);
+
+    const panel = page.getByRole("tabpanel");
+    await expect(panel.locator(".cm-content")).toContainText("SELECT", { timeout: 60_000 });
+    // Longer than the delay the old auto-run used, and than the query takes.
+    await page.waitForTimeout(3_000);
+    await expect(panel.getByText("from_link", { exact: true })).toHaveCount(0);
+
+    await panel.getByRole("button", { name: "Run", exact: true }).click();
+    await expect(panel.getByText("from_link", { exact: true }).first()).toBeVisible();
+  });
+}
+
 test.describe("short viewport", () => {
   // Deliberately short so a right-click low in the grid would push the menu
   // past the bottom edge if it weren't clamped.
@@ -223,8 +257,7 @@ test.describe("short viewport", () => {
 
   test("cell context menu stays fully inside the viewport", async ({ page }) => {
     const sql = "SELECT range AS id, 'name_' || range AS name FROM range(25)";
-    await page.goto(`/?query=${b64(sql)}&execute=true`);
-    await ensureProfile(page);
+    await openAndRunQuery(page, sql);
 
     const cell = page.getByText("name_3", { exact: true }).first();
     await expect(cell).toBeVisible({ timeout: 60_000 });
