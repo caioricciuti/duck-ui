@@ -1,7 +1,7 @@
 import type { Profile } from "@/store/types";
 import { useDuckStore, startAutoSave } from "@/store";
 import { initializeSystemDb } from "@/services/persistence/systemDb";
-import { cleanupOrphanedStorage } from "@/services/persistence/cleanup";
+import { cleanupOrphanedStorage, scrubLegacyStorage } from "@/services/persistence/cleanup";
 import { listProfiles } from "@/services/persistence/repositories/profileRepository";
 
 export type ProfileBoot = { kind: "ready" } | { kind: "picker"; profiles: Profile[] };
@@ -15,6 +15,7 @@ export async function bootProfile(): Promise<ProfileBoot> {
   await initializeSystemDb();
   // Clears storage left by removed features (see cleanup.ts). Never blocks boot.
   cleanupOrphanedStorage().catch(() => {});
+  scrubLegacyStorage();
   const profiles = await listProfiles();
 
   if (profiles.length === 1 && !profiles[0].has_password) {
@@ -79,15 +80,14 @@ export async function migrateFromLocalStorage(profileId: string, password?: stri
     const { setSetting } = await import("@/services/persistence/repositories/settingsRepository");
     const { saveConnection } =
       await import("@/services/persistence/repositories/connectionRepository");
-    const { deriveKeyFromPassword, loadKeyForProfile } =
-      await import("@/services/persistence/crypto");
+    const { loadKeyForProfile, unsealKey } = await import("@/services/persistence/crypto");
 
-    // A profile with a password has only its salt stored, so its key is derived.
+    // A profile with a password has its key sealed, so the password opens it.
     // Without a key the credentials below would be dropped.
     const keyData = await loadKeyForProfile(profileId);
     const cryptoKey =
-      password && keyData?.salt
-        ? await deriveKeyFromPassword(password, keyData.salt)
+      password && keyData?.sealed
+        ? await unsealKey(keyData.sealed, password)
         : (keyData?.key ?? null);
 
     // Migrate connections
@@ -167,6 +167,9 @@ export async function migrateFromLocalStorage(profileId: string, password?: stri
       await setSetting(profileId, "theme", "mode", JSON.stringify(theme));
     }
 
+    // Everything is in the system database now. The original holds passwords
+    // and API keys in plain text, so it does not stay.
+    localStorage.removeItem("duck-ui-storage");
     console.info("[Migration] Successfully migrated localStorage data to system DB");
   } catch (error) {
     console.warn("[Migration] Failed to migrate localStorage:", error);

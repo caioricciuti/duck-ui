@@ -44,3 +44,29 @@ export async function cleanupOrphanedStorage(): Promise<void> {
     console.warn("[Cleanup] Failed to remove orphaned storage:", error);
   }
 }
+
+const LEGACY_STATE = "duck-ui-storage";
+const SECRET_FIELDS = new Set(["password", "apiKey"]);
+
+/**
+ * Removes the passwords and API keys from the state the app kept before
+ * profiles existed. It was copied into the first profile, encrypted, but up to
+ * 2.6.0 the plain text original stayed in localStorage.
+ *
+ * Only the secrets go: the copy was marked as done even when it failed, and
+ * the queries in here may then be the only ones left. Before the copy has
+ * happened nothing is touched, since it still needs the secrets.
+ */
+export function scrubLegacyStorage(): void {
+  try {
+    if (localStorage.getItem("duck-ui-migrated") !== "true") return;
+    const raw = localStorage.getItem(LEGACY_STATE);
+    if (!raw) return;
+    const scrubbed = JSON.stringify(
+      JSON.parse(raw, (key, value) => (SECRET_FIELDS.has(key) ? undefined : value))
+    );
+    if (scrubbed !== raw) localStorage.setItem(LEGACY_STATE, scrubbed);
+  } catch (error) {
+    console.warn("[Cleanup] Failed to scrub the old saved state:", error);
+  }
+}

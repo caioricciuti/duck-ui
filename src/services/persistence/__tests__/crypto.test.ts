@@ -7,6 +7,9 @@ import {
   decrypt,
   exportKey,
   importKey,
+  sealKey,
+  unsealKey,
+  deriveLegacyKey,
 } from "../crypto";
 
 describe("crypto", () => {
@@ -166,6 +169,31 @@ describe("crypto", () => {
       const wrongKey = await deriveKeyFromPassword("wrong-password", salt);
       const ciphertext = await encrypt("sensitive data", rightKey);
       await expect(decrypt(ciphertext, wrongKey)).rejects.toThrow();
+    });
+  });
+
+  describe("sealKey / unsealKey", () => {
+    it("gives back a key that reads the same data and cannot be exported", async () => {
+      const key = await generateEncryptionKey();
+      const ciphertext = await encrypt("secret", key);
+      const opened = await unsealKey(await sealKey(key, "hunter22"), "hunter22");
+      expect(await decrypt(ciphertext, opened)).toBe("secret");
+      expect(opened.extractable).toBe(false);
+    });
+
+    it("rejects a wrong password", async () => {
+      const sealed = await sealKey(await generateEncryptionKey(), "hunter22");
+      await expect(unsealKey(sealed, "hunter23")).rejects.toThrow();
+    });
+
+    it("seals a legacy key without re-encrypting what it protects", async () => {
+      const salt = generateSalt();
+      const legacy = await deriveLegacyKey("hunter22", salt);
+      const ciphertext = await encrypt("secret", legacy);
+      const sealed = await sealKey(legacy, "hunter22");
+      expect(sealed.iterations).toBe(600_000);
+      expect(sealed.salt).not.toEqual(Array.from(salt));
+      expect(await decrypt(ciphertext, await unsealKey(sealed, "hunter22"))).toBe("secret");
     });
   });
 });
