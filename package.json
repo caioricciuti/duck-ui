@@ -1,8 +1,8 @@
 {
   "name": "duck-ui",
   "private": true,
-  "version": "2.6.0",
-  "release_date": "2026-11-25",
+  "version": "2.6.1",
+  "release_date": "2026-12-13",
   "type": "module",
   "bin": {
     "duck-ui": "cli/duck-ui.js"
